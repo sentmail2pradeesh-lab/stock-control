@@ -1,0 +1,44 @@
+@import "tailwindcss";
+
+/* Design tokens from the design canvas. Change brand colours here only. */
+:root {
+  --ground: #F3F4F1; --surface: #FFFFFF; --ink: #1A1F1C; --ink2: #3F4743; --muted: #5B635E;
+  --line: #D9DDD6; --line2: #E6E9E3; --field: #B9C2BC; --chrome: #1A1F1C; --chrome2: #27302C; --hero: #16201C;
+  --accent: #0F5F5A; --accent-ink: #0A4441; --accent-soft: #DCEBE8;
+  --warn: #8A4500; --warn-soft: #FBE9D7; --bad: #A3261D; --bad-soft: #F9E1DE; --info: #1E4A73; --info-soft: #E4EEF7;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ground: #121614; --surface: #1B201D; --ink: #E7ECE9; --ink2: #C4CCC7; --muted: #97A19B;
+    --line: #323A36; --line2: #2A312D; --field: #46504B; --chrome: #0B0E0D; --chrome2: #1F2724; --hero: #0B0E0D;
+    --accent: #2F9A92; --accent-ink: #7FD3CA; --accent-soft: #16332F;
+    --warn: #F0B275; --warn-soft: #3A2614; --bad: #F08A80; --bad-soft: #3B1916; --info: #9CC3EA; --info-soft: #172636;
+  }
+}
+:root[data-theme="dark"] {
+  --ground: #121614; --surface: #1B201D; --ink: #E7ECE9; --ink2: #C4CCC7; --muted: #97A19B;
+  --line: #323A36; --line2: #2A312D; --field: #46504B; --chrome: #0B0E0D; --chrome2: #1F2724; --hero: #0B0E0D;
+  --accent: #2F9A92; --accent-ink: #7FD3CA; --accent-soft: #16332F;
+  --warn: #F0B275; --warn-soft: #3A2614; --bad: #F08A80; --bad-soft: #3B1916; --info: #9CC3EA; --info-soft: #172636;
+}
+
+@theme inline {
+  --color-ground: var(--ground); --color-surface: var(--surface); --color-ink: var(--ink); --color-ink2: var(--ink2);
+  --color-muted: var(--muted); --color-line: var(--line); --color-line2: var(--line2); --color-field: var(--field);
+  --color-chrome: var(--chrome); --color-chrome2: var(--chrome2); --color-hero: var(--hero);
+  --color-accent: var(--accent); --color-accent-ink: var(--accent-ink); --color-accent-soft: var(--accent-soft);
+  --color-warn: var(--warn); --color-warn-soft: var(--warn-soft); --color-bad: var(--bad); --color-bad-soft: var(--bad-soft);
+  --color-info: var(--info); --color-info-soft: var(--info-soft);
+  --font-sans: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+}
+
+@layer base {
+  :root { padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+  html { scroll-padding-top: env(safe-area-inset-top, 0px); }
+  body { @apply bg-ground text-ink font-sans text-[15px] leading-normal; }
+  a { @apply text-accent hover:text-accent-ink; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  input[type="checkbox"], input[type="radio"] { width: 20px; height: 20px; accent-color: var(--accent); }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
