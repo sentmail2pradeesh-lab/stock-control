@@ -95,6 +95,34 @@ export async function subscribeTrigger(onTrigger) {
   }
 }
 
+/** Triggers the CX1000 built-in 1D/2D barcode & QR scanner and returns the decoded string. */
+export async function scanBarcode({ timeoutMs = 10000, onError } = {}) {
+  if (!isNativePlatform()) return null;
+  let timer = null;
+  try {
+    const res = await Promise.race([
+      NativeRfid.scanBarcode(),
+      new Promise((resolve) => {
+        timer = setTimeout(async () => {
+          try { await NativeRfid.stopBarcode(); } catch { /* noop */ }
+          resolve({ code: null });
+        }, timeoutMs);
+      }),
+    ]);
+    return res?.code ? String(res.code).trim() : null;
+  } catch (err) {
+    onError?.(err);
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function stopBarcode() {
+  if (!isNativePlatform()) return;
+  try { await NativeRfid.stopBarcode(); } catch { /* noop */ }
+}
+
 /** Opens an external URL (e.g. WhatsApp) in Chrome/browser on Android, or a new tab on web. */
 export async function openExternal(url) {
   if (!url) return;

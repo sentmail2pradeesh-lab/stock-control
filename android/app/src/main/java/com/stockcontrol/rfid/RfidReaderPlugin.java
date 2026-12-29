@@ -1,9 +1,14 @@
 package com.stockcontrol.rfid;
 
+import android.bld.ScanManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.media.AudioManager;
 import android.media.ToneGenerator;
 import android.net.Uri;
+import android.os.Build;
 import android.util.Log;
 
 import com.getcapacitor.JSObject;
@@ -53,6 +58,7 @@ public class RfidReaderPlugin extends Plugin {
     private static final int[] BAUD_RATES = {460800, 115200};
     /** `FrequencyUtils.indexGetFre(4)` -> `865.700 - 868.100 MHz` (ETSI / India). */
     private static final int DEFAULT_INDIA_FREQ_INDEX = 4;
+    private static final String BARCODE_ACTION = "scan.rcv.message";
 
     private static RfidReaderPlugin instance;
 
@@ -61,6 +67,33 @@ public class RfidReaderPlugin extends Plugin {
     private final Object lock = new Object();
     private ToneGenerator toneGenerator;
     private long lastBeepMs = 0L;
+    private ScanManager scanManager;
+    private boolean scanReceiverRegistered = false;
+    private PluginCall pendingBarcodeCall;
+
+    private final BroadcastReceiver barcodeReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            byte[] raw = intent.getByteArrayExtra("barocode");
+            int len = intent.getIntExtra("length", 0);
+            if (raw == null || len <= 0) return;
+            String code = new String(raw, 0, Math.min(len, raw.length)).trim();
+            if (code.isEmpty()) return;
+
+            JSObject ev = new JSObject();
+            ev.put("code", code);
+            notifyListeners("barcodeRead", ev);
+
+            PluginCall call = pendingBarcodeCall;
+            if (call != null) {
+                pendingBarcodeCall = null;
+                try { if (scanManager != null) scanManager.stopDecode(); } catch (Exception ignored) {}
+                JSObject ret = new JSObject();
+                ret.put("code", code);
+                call.resolve(ret);
+            }
+        }
+    };
 
     private volatile boolean connected = false;
     private volatile boolean scanning = false;
@@ -80,17 +113,25 @@ public class RfidReaderPlugin extends Plugin {
             Log.w(TAG, "ToneGenerator unavailable", e);
         }
         registerCallbacks();
+        initBarcodeScanner();
         executor.execute(this::ensureConnectedLocked);
     }
 
     @Override
     protected void handleOnResume() {
         super.handleOnResume();
+        registerBarcodeReceiver();
         executor.execute(this::ensureConnectedLocked);
     }
 
     @Override
     protected void handleOnPause() {
+        unregisterBarcodeReceiver();
+        if (pendingBarcodeCall != null) {
+            pendingBarcodeCall.resolve(new JSObject().put("code", (String) null));
+            pendingBarcodeCall = null;
+        }
+        try { if (scanManager != null) scanManager.stopDecode(); } catch (Exception ignored) {}
         executor.execute(this::disconnectLocked);
         super.handleOnPause();
     }
@@ -98,6 +139,8 @@ public class RfidReaderPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         if (instance == this) instance = null;
+        unregisterBarcodeReceiver();
+        try { if (scanManager != null) scanManager.stopDecode(); } catch (Exception ignored) {}
         if (toneGenerator != null) {
             try { toneGenerator.release(); } catch (Exception ignored) {}
             toneGenerator = null;
@@ -107,6 +150,39 @@ public class RfidReaderPlugin extends Plugin {
             executor.shutdown();
         });
         super.handleOnDestroy();
+    }
+
+    private void initBarcodeScanner() {
+        try {
+            scanManager = ScanManager.getDefaultInstance(getContext());
+            registerBarcodeReceiver();
+        } catch (Exception e) {
+            Log.w(TAG, "Barcode ScanManager unavailable", e);
+            scanManager = null;
+        }
+    }
+
+    private void registerBarcodeReceiver() {
+        if (scanReceiverRegistered) return;
+        try {
+            IntentFilter filter = new IntentFilter(BARCODE_ACTION);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                getContext().registerReceiver(barcodeReceiver, filter, Context.RECEIVER_EXPORTED);
+            } else {
+                getContext().registerReceiver(barcodeReceiver, filter);
+            }
+            scanReceiverRegistered = true;
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to register barcode receiver", e);
+        }
+    }
+
+    private void unregisterBarcodeReceiver() {
+        if (!scanReceiverRegistered) return;
+        try {
+            getContext().unregisterReceiver(barcodeReceiver);
+        } catch (Exception ignored) {}
+        scanReceiverRegistered = false;
     }
 
     private void registerCallbacks() {
@@ -251,6 +327,45 @@ public class RfidReaderPlugin extends Plugin {
             }
             writeUhfPower("0");
         }
+    }
+
+    @PluginMethod
+    public void scanBarcode(PluginCall call) {
+        if (scanManager == null) {
+            initBarcodeScanner();
+        }
+        if (scanManager == null) {
+            call.reject("Barcode scanner unavailable on this device.");
+            return;
+        }
+        try {
+            registerBarcodeReceiver();
+            if (pendingBarcodeCall != null) {
+                pendingBarcodeCall.resolve(new JSObject().put("code", (String) null));
+            }
+            pendingBarcodeCall = call;
+            if (!scanManager.isScannerOpen()) {
+                scanManager.openScanner();
+            }
+            // Broadcast mode (0) delivers decoded bytes via "scan.rcv.message".
+            scanManager.setOPMode(0);
+            scanManager.startDecode();
+        } catch (Exception e) {
+            pendingBarcodeCall = null;
+            call.reject("Barcode scan failed: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void stopBarcode(PluginCall call) {
+        if (pendingBarcodeCall != null) {
+            pendingBarcodeCall.resolve(new JSObject().put("code", (String) null));
+            pendingBarcodeCall = null;
+        }
+        try {
+            if (scanManager != null) scanManager.stopDecode();
+        } catch (Exception ignored) {}
+        call.resolve();
     }
 
     @PluginMethod

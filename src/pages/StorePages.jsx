@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { S } from '../lib/store.js';
-import { getReaderInfo, scanSingleTag, startInventorySession, subscribeTrigger, beep } from '../lib/reader.js';
+import { getReaderInfo, scanSingleTag, scanBarcode, startInventorySession, subscribeTrigger, beep } from '../lib/reader.js';
 import { STATUS, MoveError, identify, product, storeById, zonesOf, gname, pname, person, roleLabel, canWork, applyMove, registerGarments, lockedStore, garments } from '../lib/domain.js';
 import { openCount, lastCounts, retagGarment } from '../lib/count.js';
 import { saveDoc } from '../lib/store.js';
@@ -79,10 +79,18 @@ export function Find() {
     subscribeTrigger((state) => { if (state === 'down') hwRef.current(); }).then((fn) => { unsub = fn; });
     return () => unsub();
   }, []);
+  const bcScan = async () => {
+    if (scanning) return;
+    setScanning(true);
+    try {
+      const bc = await scanBarcode({ onError: (e) => toast(e?.message || 'Barcode scan failed') });
+      if (bc) { setCode(bc); setFound(bc); } else toast('No barcode detected.');
+    } finally { setScanning(false); }
+  };
   return (
     <Shell title="Find a garment" sub={storeById(sid).name} narrow>
       <Field label="Scan the serial, read the tag or type a product code"><ScanInput value={code} onChange={(e) => setCode(e.target.value)} onEnter={() => setFound(code)} placeholder="S-0000123, tag number or SKU" /></Field>
-      <Row><Button variant="primary" onClick={() => setFound(code)}>Find</Button>{reader.ready ? <Button disabled={scanning} onClick={hwScan}>{scanning ? 'Scanning…' : 'Scan tag'}</Button> : <Button onClick={random}>Simulate a scan</Button>}</Row>
+      <Row><Button variant="primary" onClick={() => setFound(code)}>Find</Button>{reader.ready ? <><Button disabled={scanning} onClick={hwScan}>{scanning ? 'Scanning…' : 'Scan tag'}</Button><Button disabled={scanning} onClick={bcScan}>Barcode / QR</Button></> : <Button onClick={random}>Simulate a scan</Button>}</Row>
       {r?.type === 'garment' && <><GarmentCard g={r.g} by={r.by} /><Grid><Button variant="primary" onClick={() => openSheet(() => <TagSearch serial={r.g.s} />)}>Tag search</Button><Button onClick={() => go('retag/' + r.g.s)}>Replace tag</Button></Grid></>}
       {r?.type === 'product' && <VariantsCard p={r.p} sid={sid} />}
       {r?.type === 'unknown' && <Note tone="warn">Tag {fmtEpc(r.epc)} isn't registered to any garment.</Note>}
@@ -137,6 +145,14 @@ export function Bill() {
     subscribeTrigger((state) => { if (state === 'down') hwRef.current(); }).then((fn) => { unsub = fn; });
     return () => unsub();
   }, []);
+  const bcScan = async () => {
+    if (scanning) return;
+    setScanning(true);
+    try {
+      const bc = await scanBarcode({ onError: (e) => toast(e?.message || 'Barcode scan failed') });
+      if (bc) { setCode(bc); await add(bc); } else toast('No barcode detected.');
+    } finally { setScanning(false); }
+  };
   const done = () => run(async () => {
     if (lockedStore(sid)) throw new MoveError('Billing is paused during the count.');
     const bill = 'B-' + ymd().d + '-' + rid(); await applyMove(cart, 'sale', { by: me, bill, ref: bill }); setCart([]); setLast(bill);
@@ -147,7 +163,7 @@ export function Bill() {
       {lk && <Note tone="warn">Billing is paused while the morning count is running ({lk.id}).</Note>}
       {last && <Note>Sale saved as bill {last}.</Note>}
       <Field label="Scan the serial barcode or read the tag"><ScanInput id="bill-in" value={code} onChange={(e) => setCode(e.target.value)} onEnter={() => add()} placeholder="S-0000123 or tag number" /></Field>
-      <Row><Button variant="primary" onClick={() => add()}>Add</Button>{reader.ready ? <Button disabled={scanning} onClick={hwScan}>{scanning ? 'Scanning…' : 'Scan tag'}</Button> : <Button onClick={() => { const s = randomInStock(sid, cart); if (s) { setCart([...cart, s]); setLast(null); } }}>Simulate a scan</Button>}</Row>
+      <Row><Button variant="primary" onClick={() => add()}>Add</Button>{reader.ready ? <><Button disabled={scanning} onClick={hwScan}>{scanning ? 'Scanning…' : 'Scan tag'}</Button><Button disabled={scanning} onClick={bcScan}>Barcode / QR</Button></> : <Button onClick={() => { const s = randomInStock(sid, cart); if (s) { setCart([...cart, s]); setLast(null); } }}>Simulate a scan</Button>}</Row>
       <Card flush>
         <CardHead title="On this bill" right={<span className="text-[13px] text-muted">{plural(items.length, 'piece')}</span>} />
         {items.length ? items.map((g) => <Item key={g.s}><ItemText title={gname(g)} sub={g.s} mono /><Row><b>{rupees(product(g.k).mrp)}</b><Button size="sm" onClick={() => setCart(cart.filter((x) => x !== g.s))} aria-label={'Remove ' + gname(g)}>Remove</Button></Row></Item>) : <Empty>Nothing scanned yet.</Empty>}
@@ -181,6 +197,14 @@ export function Returns() {
     subscribeTrigger((state) => { if (state === 'down') hwRef.current(); }).then((fn) => { unsub = fn; });
     return () => unsub();
   }, []);
+  const bcScan = async () => {
+    if (scanning) return;
+    setScanning(true);
+    try {
+      const bc = await scanBarcode({ onError: (e) => toast(e?.message || 'Barcode scan failed') });
+      if (bc) { setCode(bc); await look(bc); } else toast('No barcode detected.');
+    } finally { setScanning(false); }
+  };
   const receive = () => run(async () => { await applyMove([ret], 'return_received', { by: me, store: sid, ref: S.g.get(ret).b }); setRet(null); toast('Return received. Inspect it below.'); });
   const inspect = (s, ok) => run(async () => { const g = S.g.get(s); if (ok) { g.z = rnd(zonesOf(sid).length); g.ph = 'ok'; } await applyMove([s], ok ? 'return_restocked' : 'return_rejected', { by: me, ref: g.b, note: ok ? 'Inspected: saleable' : 'Inspected: not saleable' }); toast(ok ? 'Back in stock' : 'Written off as not saleable'); });
   return (
@@ -189,7 +213,7 @@ export function Returns() {
       <Card className="flex flex-col gap-2.5">
         <H2>Take back a garment</H2>
         <Field label="Scan its serial barcode or read the tag"><ScanInput value={code} onChange={(e) => setCode(e.target.value)} onEnter={() => look(code)} /></Field>
-        <Row><Button variant="primary" onClick={() => look(code)}>Look up</Button>{reader.ready ? <Button disabled={scanning} onClick={hwScan}>{scanning ? 'Scanning…' : 'Scan tag'}</Button> : <Button onClick={() => { const gs = garments().filter((g) => g.st === 'sold'); if (gs.length) setRet(gs[rnd(gs.length)].s); }}>Simulate a scan</Button>}</Row>
+        <Row><Button variant="primary" onClick={() => look(code)}>Look up</Button>{reader.ready ? <><Button disabled={scanning} onClick={hwScan}>{scanning ? 'Scanning…' : 'Scan tag'}</Button><Button disabled={scanning} onClick={bcScan}>Barcode / QR</Button></> : <Button onClick={() => { const gs = garments().filter((g) => g.st === 'sold'); if (gs.length) setRet(gs[rnd(gs.length)].s); }}>Simulate a scan</Button>}</Row>
         {m && <><div className="bg-accent-soft text-accent-ink rounded-[10px] px-3 py-2.5 flex flex-col gap-0.5 text-sm"><b>Matched to bill {m.b || '–'}</b><span>{gname(m)} · {rupees(product(m.k).mrp)}</span>{sale && <span className="text-[13px]">Sold {fmtDT(sale.at)} at {storeById(sale.st)?.name} by {pname(sale.by)}</span>}</div><Button variant="primary" onClick={receive} disabled={!work}>Receive return</Button></>}
       </Card>
       <Card flush>
@@ -235,13 +259,23 @@ const REASONS = ["Tag is damaged or won't read", 'Tag fell off or was removed', 
 export function Retag({ param }) {
   const sid = useStore(); const { me, run, toast } = useSession();
   const [code, setCode] = useState(param || ''); const [serial, setSerial] = useState(param && S.g.has(param) ? param : null); const [why, setWhy] = useState(REASONS[0]); const [newEpc, setNewEpc] = useState(null);
+  const [reader, setReader] = useState({ ready: false }); const [scanning, setScanning] = useState(false);
+  useEffect(() => { let alive = true; getReaderInfo().then((i) => { if (alive) setReader(i); }); return () => { alive = false; }; }, []);
   const g = serial ? S.g.get(serial) : null;
-  const look = () => run(async () => { const r = identify(code); if (r.type !== 'garment') throw new MoveError("Scan a serial barcode. A product code or unknown tag can't be used."); setSerial(r.g.s); setNewEpc(null); });
+  const look = (val) => run(async () => { const r = identify(val ?? code); if (r.type !== 'garment') throw new MoveError("Scan a serial barcode. A product code or unknown tag can't be used."); setSerial(r.g.s); setNewEpc(null); });
+  const bcScan = async () => {
+    if (scanning) return;
+    setScanning(true);
+    try {
+      const bc = await scanBarcode({ onError: (e) => toast(e?.message || 'Barcode scan failed') });
+      if (bc) { setCode(bc); await look(bc); } else toast('No barcode detected.');
+    } finally { setScanning(false); }
+  };
   return (
     <Shell title="Replace a tag" sub={storeById(sid).name} narrow>
       <NeedWork sid={sid} />
-      <Field label="Scan the serial barcode on the garment's label"><ScanInput value={code} onChange={(e) => setCode(e.target.value)} onEnter={look} /></Field>
-      <Button variant="primary" onClick={look}>Look up</Button>
+      <Field label="Scan the serial barcode on the garment's label"><ScanInput value={code} onChange={(e) => setCode(e.target.value)} onEnter={() => look()} /></Field>
+      <Row><Button variant="primary" onClick={() => look()}>Look up</Button>{reader.ready && <Button disabled={scanning} onClick={bcScan}>{scanning ? 'Scanning…' : 'Barcode / QR'}</Button>}</Row>
       {g && <>
         <GarmentCard g={g} />
         <fieldset className="bg-surface border border-line rounded-xl p-4 m-0 flex flex-col gap-2.5"><legend className="text-[13px] px-1">Why is it being replaced?</legend>
