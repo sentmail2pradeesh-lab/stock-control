@@ -6,4 +6,7 @@ dist-single/
 .env.local
 .env.*.local
 android/local.properties
+android/keystore.properties
+*.jks
+*.keystore
 UHR2-HANDLE-READER-SDK/
