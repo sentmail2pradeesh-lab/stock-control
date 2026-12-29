@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { S } from '../lib/store.js';
 import { person, myStores, roleLabel } from '../lib/domain.js';
 import { getReaderInfo } from '../lib/reader.js';
+import { signOutSupabase } from '../lib/supabase.js';
 import { useSession, useStore } from '../session.jsx';
 import { cx, Chip } from './ui.jsx';
 
@@ -78,6 +79,12 @@ function WhoSheet() {
           </button>
         ))}
       </div>
+      {S.store?.mode === 'supabase' && (
+        <div className="flex items-center justify-between gap-2 pt-1 text-[13px]">
+          <span className="text-muted truncate">{S.authEmail || 'Cloud account'}</span>
+          <button type="button" onClick={() => { closeSheet(); signOutSupabase(); }} className="bg-transparent border border-line rounded-lg px-3 py-1.5 text-ink cursor-pointer">Sign out</button>
+        </div>
+      )}
     </>
   );
 }

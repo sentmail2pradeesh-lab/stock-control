@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { S, saveConfig, saveDoc } from '../lib/store.js';
 import { STATUS, KIND, KINDCHIP, MoveError, product, storeById, zonesOf, gname, pname, person, roleLabel, canManage, registerGarments, garments } from '../lib/domain.js';
 import { openCount, lastCounts, classify, decide, waText } from '../lib/count.js';
+import { openExternal, isNativePlatform } from '../lib/reader.js';
 import { addProducts, eraseAll } from '../lib/seed.js';
 import { toCsv, parseCsv, offerFile } from '../lib/files.js';
 import { fmtN, rupees, pct, fmtDate, fmtTime, fmtDT, dur, ymd, rid, uid, initials, normEpc, dayKey, todayKey } from '../lib/utils.js';
@@ -253,7 +254,10 @@ function Report({ c }) {
         <Card className="flex flex-col gap-2.5">
           <Between><H2>WhatsApp summary</H2><span className="text-[13px] text-muted">{num ? '+' + num : 'No number set'}</span></Between>
           <div className="bg-[#E7EFE9] rounded-xl p-3"><p className="bg-white text-[#1A1F1C] rounded-[10px] p-3 whitespace-pre-line text-sm m-0">{wa}</p></div>
-          <Row><LinkBtn variant="primary" href={`https://wa.me/${num}?text=${encodeURIComponent(wa)}`} target="_blank" rel="noopener">Open in WhatsApp</LinkBtn><Button onClick={copy}>Copy message</Button></Row>
+          <Row>{isNativePlatform()
+            ? <Button variant="primary" onClick={() => openExternal(`https://wa.me/${num}?text=${encodeURIComponent(wa)}`)}>Open in WhatsApp</Button>
+            : <LinkBtn variant="primary" href={`https://wa.me/${num}?text=${encodeURIComponent(wa)}`} target="_blank" rel="noopener">Open in WhatsApp</LinkBtn>}
+            <Button onClick={copy}>Copy message</Button></Row>
           <span className="text-xs text-muted">{num ? '' : "Add the store's WhatsApp number in Settings. "}The real system sends this automatically through the WhatsApp Business Platform.</span>
         </Card>
       </Split>

@@ -1,7 +1,9 @@
 package com.stockcontrol.rfid;
 
+import android.content.Intent;
 import android.media.AudioManager;
 import android.media.ToneGenerator;
+import android.net.Uri;
 import android.util.Log;
 
 import com.getcapacitor.JSObject;
@@ -248,6 +250,30 @@ public class RfidReaderPlugin extends Plugin {
                 connected = false;
             }
             writeUhfPower("0");
+        }
+    }
+
+    @PluginMethod
+    public void openExternal(PluginCall call) {
+        String url = call.getString("url", null);
+        if (url == null || url.trim().isEmpty()) {
+            call.reject("Missing URL");
+            return;
+        }
+        try {
+            Uri uri = Uri.parse(url);
+            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            intent.setPackage("com.android.chrome");
+            try {
+                getContext().startActivity(intent);
+            } catch (Exception noChrome) {
+                intent.setPackage(null);
+                getContext().startActivity(intent);
+            }
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("Could not open link: " + e.getMessage());
         }
     }
 

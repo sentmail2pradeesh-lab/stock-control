@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react';
+import { isSupabaseConfigured, getSupabaseClient } from './supabase.js';
 
 /** All app data, kept in memory and mirrored to storage. Components read it and re-render on notify(). */
-export const S = { store: null, ready: false, seen: new Set(), config: null, chunks: {}, g: new Map(), byEpc: new Map(), retired: new Map(), ledgerChunks: {}, ledger: [], counts: {}, inbound: {}, approvals: {}, readOnly: false };
+export const S = { store: null, ready: false, seen: new Set(), config: null, chunks: {}, g: new Map(), byEpc: new Map(), retired: new Map(), ledgerChunks: {}, ledger: [], counts: {}, inbound: {}, approvals: {}, readOnly: false, authEmail: null };
 export const COLS = ['app', 'garments', 'ledger', 'counts', 'inbound', 'approvals'];
 export const CHUNK = 500, LCHUNK = 700;
 
@@ -78,6 +79,7 @@ export function SupabaseStore(client, table = 'rfid_docs') {
     const m = cache.get(col) || new Map();
     cb([...m.entries()].map(([id, data]) => ({ id, data })));
   };
+  const channels = [];
   return {
     mode: 'supabase',
     subscribe(col, cb, onErr) {
@@ -91,7 +93,7 @@ export function SupabaseStore(client, table = 'rfid_docs') {
         emit(col, cb);
       }, (e) => { onErr?.(e); cb([]); });
       // Live changes from other devices
-      client
+      const ch = client
         .channel(`rfid_docs:${col}`)
         .on('postgres_changes', { event: '*', schema: 'public', table, filter: `col=eq.${col}` }, (payload) => {
           const m = cache.get(col) || new Map();
@@ -104,6 +106,11 @@ export function SupabaseStore(client, table = 'rfid_docs') {
           emit(col, cb);
         })
         .subscribe();
+      channels.push(ch);
+    },
+    disconnect() {
+      channels.forEach((ch) => { try { client.removeChannel(ch); } catch { /* noop */ } });
+      channels.length = 0;
     },
     set(path, data) {
       latest.set(path, data);
@@ -139,17 +146,12 @@ export function SupabaseStore(client, table = 'rfid_docs') {
 /** Connects to storage: Supabase (if configured), Claude artifact DB, or browser localStorage. */
 export async function connect(adapter) {
   let store = adapter;
-  if (!store) {
-    const isTest = import.meta.env?.MODE === 'test';
-    const sbUrl = isTest ? null : import.meta.env?.VITE_SUPABASE_URL;
-    const sbKey = isTest ? null : import.meta.env?.VITE_SUPABASE_ANON_KEY;
-    if (sbUrl && sbKey) {
-      try {
-        const { createClient } = await import('@supabase/supabase-js');
-        store = SupabaseStore(createClient(sbUrl, sbKey));
-      } catch (e) {
-        console.warn('Supabase init failed, falling back to LocalStore:', e);
-      }
+  if (!store && isSupabaseConfigured()) {
+    try {
+      const client = await getSupabaseClient();
+      if (client) store = SupabaseStore(client);
+    } catch (e) {
+      console.warn('Supabase init failed, falling back to LocalStore:', e);
     }
   }
   if (!store) {
@@ -160,6 +162,15 @@ export async function connect(adapter) {
   S.store = store;
   COLS.forEach((col) => store.subscribe(col, (docs) => onCollection(col, docs), (e) => events.onWriteError(e)));
   return store;
+}
+export function disconnect() {
+  try { S.store?.disconnect?.(); } catch { /* noop */ }
+  S.store = null;
+  S.ready = false;
+  S.seen = new Set();
+  S.authEmail = null;
+  resetMemory();
+  notify();
 }
 export function resetMemory() { S.config = null; S.chunks = {}; S.ledgerChunks = {}; S.ledger = []; S.counts = {}; S.inbound = {}; S.approvals = {}; rebuildGarments(); }
 

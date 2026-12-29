@@ -95,6 +95,18 @@ export async function subscribeTrigger(onTrigger) {
   }
 }
 
+/** Opens an external URL (e.g. WhatsApp) in Chrome/browser on Android, or a new tab on web. */
+export async function openExternal(url) {
+  if (!url) return;
+  if (isNativePlatform()) {
+    try {
+      await NativeRfid.openExternal({ url });
+      return;
+    } catch { /* fallback below */ }
+  }
+  if (typeof window !== 'undefined') window.open(url, '_blank', 'noopener');
+}
+
 /** Plays a short beep on the handheld speaker (silent no-op on web/tests). */
 export function beep() {
   if (!isNativePlatform()) return;

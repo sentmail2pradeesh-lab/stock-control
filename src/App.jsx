@@ -1,7 +1,9 @@
-import React, { useEffect } from 'react';
-import { S, connect, events, notify, useData } from './lib/store.js';
+import React, { useEffect, useState } from 'react';
+import { S, connect, disconnect, events, notify, useData } from './lib/store.js';
+import { isSupabaseConfigured, getSupabaseClient } from './lib/supabase.js';
 import { SessionProvider, useSession } from './session.jsx';
 import Setup from './pages/Setup.jsx';
+import Login from './pages/Login.jsx';
 import { Home, Find, Bill, Returns, Transfer, Retag, Opening } from './pages/StorePages.jsx';
 import { Count } from './pages/Count.jsx';
 import { Receive } from './pages/Receive.jsx';
@@ -16,15 +18,57 @@ export default function App() {
 function Root() {
   useData();
   const { route, sheet, closeSheet, toastMsg, toast } = useSession();
+  const needAuth = isSupabaseConfigured();
+  const [authReady, setAuthReady] = useState(!needAuth);
+  const [session, setSession] = useState(null);
+
   useEffect(() => {
     events.onWriteError = (e) => {
       console.error(e);
       if (e && e.code === 'invalid_argument') { S.readOnly = true; notify(); toast('You can view this demo but not change it. Ask the owner for Contributor access.'); }
       else toast('Could not save. Check your connection and try again.');
     };
-    if (!started) { started = true; connect(); }
   }, [toast]);
+
+  useEffect(() => {
+    if (!needAuth) {
+      if (!started) { started = true; connect(); }
+      return undefined;
+    }
+    let alive = true;
+    let sub = null;
+    getSupabaseClient().then((sb) => {
+      if (!alive || !sb) return;
+      sb.auth.getSession().then(({ data }) => {
+        if (!alive) return;
+        setSession(data?.session || null);
+        setAuthReady(true);
+      });
+      const { data } = sb.auth.onAuthStateChange((_ev, next) => {
+        if (!alive) return;
+        setSession(next || null);
+        setAuthReady(true);
+      });
+      sub = data?.subscription || null;
+    });
+    return () => { alive = false; sub?.unsubscribe?.(); };
+  }, [needAuth]);
+
+  useEffect(() => {
+    if (!needAuth) return;
+    if (session) {
+      S.authEmail = session.user?.email || null;
+      if (!started) { started = true; connect(); }
+    } else if (started) {
+      started = false;
+      disconnect();
+    }
+  }, [needAuth, session]);
+
   useEffect(() => { const k = (e) => e.key === 'Escape' && closeSheet(); window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k); }, [closeSheet]);
+
+  if (!authReady) return <main className="p-5 max-w-[560px]"><div className="bg-surface border border-line rounded-xl p-4">Checking sign-in…</div></main>;
+  if (needAuth && !session) return <Login />;
   if (!S.ready) return <main className="p-5 max-w-[560px]"><div className="bg-surface border border-line rounded-xl p-4">Loading stock data…</div></main>;
   const Page = PAGES[route[0]] || Home;
   return (
