@@ -5,6 +5,7 @@ import { openCount, lastCounts, classify, decide, waText } from '../lib/count.js
 import { openExternal, isNativePlatform } from '../lib/reader.js';
 import { addProducts, eraseAll } from '../lib/seed.js';
 import { toCsv, parseCsv, offerFile } from '../lib/files.js';
+import { exportBackupJson, backupFilename, validateBackup, restoreBackup } from '../lib/backup.js';
 import { fmtN, rupees, pct, fmtDate, fmtTime, fmtDT, dur, ymd, rid, uid, initials, normEpc, dayKey, todayKey } from '../lib/utils.js';
 import { useSession, useStore, go } from '../session.jsx';
 import Shell from '../components/Shell.jsx';
@@ -301,9 +302,16 @@ export function Settings() {
   const save = () => run(async () => { S.config.business = biz.trim() || S.config.business; S.config.stores.forEach((s) => (s.whatsapp = (wa[s.id] || '').trim())); await saveConfig(); toast('Saved'); });
   const addPerson = () => run(async () => { if (!np.name.trim()) throw new MoveError('Enter a name.'); S.config.people.push({ id: 'p' + uid(), name: np.name.trim(), initials: initials(np.name), role: np.role, stores: [np.store] }); await saveConfig(); toast(np.name + ' added'); setNp({ ...np, name: '' }); });
   const erase = () => openSheet(() => (
-    <><H2>Erase all data?</H2><p className="m-0">This can't be undone. Everything is removed{S.store.mode === 'shared' ? ' for everyone who opens this page' : ''}, and you'll start again from setup.</p>
+    <><H2>Erase all data?</H2><p className="m-0">This can't be undone. Everything is removed{S.store.mode === 'supabase' ? ' from the cloud database for all devices' : S.store.mode === 'shared' ? ' for everyone who opens this page' : ''}, and you'll start again from setup.</p>
       <Grid><Button onClick={closeSheet}>Keep data</Button><Button variant="danger" onClick={() => run(async () => { closeSheet(); await eraseAll(); go('home'); })}>Erase everything</Button></Grid></>
   ));
+  const exportBackup = () => run(async () => {
+    const json = exportBackupJson();
+    const ok = await offerFile(backupFilename(), json, 'application/json');
+    if (ok) toast('Backup downloaded');
+    else openSheet(() => <><H2>Copy backup JSON</H2><textarea className={areaCls} readOnly value={json} onFocus={(e) => e.target.select()} /><Button onClick={closeSheet}>Close</Button></>);
+  });
+  const openRestore = () => openSheet(() => <RestoreSheet />);
   const perms = [['Scan, bill, return, transfer, replace tags', 'Yes', 'Yes', 'No'], ['Run counts and propose write-offs', 'Yes', 'Yes', 'No'], ['Accept deliveries, approve, complete counts', 'Yes', 'No', 'No'], ['Register deliveries, edit catalogue', 'Yes', 'No', 'No'], ['See reports and the movement log', 'Yes', 'Yes', 'Yes']];
   return (
     <Shell title="Settings" sub={S.config.business}>
@@ -326,7 +334,64 @@ export function Settings() {
       <Card flush><CardHead title="Who can do what" />
         <Table head={['Action', 'Manager', 'Staff', 'Viewer']}>{perms.map((r) => <tr key={r[0]}>{r.map((c, i) => <Td key={i}>{i ? c : <b>{c}</b>}</Td>)}</tr>)}</Table>
         <p className="text-[13px] text-muted px-4 pb-3.5 m-0">The owner can do everything, in every store.</p></Card>
-      {own && <Card className="flex flex-wrap justify-between items-center gap-2.5 border-bad"><span className="flex flex-col gap-0.5"><H2>Erase all data</H2><span className="text-[13px] text-muted">Removes stores, products, garments, counts and the movement log{S.store.mode === 'shared' ? ' for everyone who uses this page' : ' from this browser'}. Use it to start again.</span></span><Button variant="danger" onClick={erase}>Erase all data</Button></Card>}
+      <Card className="flex flex-wrap justify-between items-center gap-2.5">
+        <span className="flex flex-col gap-0.5"><H2>Backup & restore</H2><span className="text-[13px] text-muted">Download a JSON copy of all stores, products, garments, counts and movements.</span></span>
+        <Row>
+          <Button onClick={exportBackup}>Export JSON backup</Button>
+          {own && <Button onClick={openRestore}>Restore backup</Button>}
+        </Row>
+      </Card>
+      {own && <Card className="flex flex-wrap justify-between items-center gap-2.5 border-bad"><span className="flex flex-col gap-0.5"><H2>Erase all data</H2><span className="text-[13px] text-muted">Removes stores, products, garments, counts and the movement log{S.store.mode === 'supabase' ? ' from the cloud database for all devices' : S.store.mode === 'shared' ? ' for everyone who uses this page' : ' from this browser'}. Use it to start again.</span></span><Button variant="danger" onClick={erase}>Erase all data</Button></Card>}
     </Shell>
+  );
+}
+function RestoreSheet() {
+  const { run, toast, closeSheet, setStoreId } = useSession();
+  const [text, setText] = useState('');
+  const [checked, setChecked] = useState(null);
+  const [err, setErr] = useState('');
+  const check = (raw) => {
+    setErr('');
+    try {
+      setChecked(validateBackup(raw));
+    } catch (e) {
+      setChecked(null);
+      setErr(e?.message || 'Invalid backup file.');
+    }
+  };
+  const onFile = (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = () => { const s = String(reader.result || ''); setText(s); check(s); };
+    reader.readAsText(f);
+  };
+  const apply = () => run(async () => {
+    await restoreBackup(checked.data);
+    const first = checked.data.app.config.stores[0]?.id;
+    if (first) setStoreId(first);
+    closeSheet();
+    toast(`Restored ${checked.summary.garments} garments`);
+    go('home');
+  });
+  return (
+    <>
+      <H2>Restore from JSON backup</H2>
+      <p className="text-[13px] text-muted m-0">Replaces current data{S.store.mode === 'supabase' ? ' in the cloud database for all devices' : ''}. Export a fresh backup first if unsure.</p>
+      <input type="file" accept=".json,application/json" onChange={onFile} className="text-sm" />
+      <textarea className={areaCls} value={text} onChange={(e) => { setText(e.target.value); setChecked(null); setErr(''); }} placeholder="Or paste backup JSON here" />
+      {err && <Note tone="warn">{err}</Note>}
+      {checked && (
+        <Note>
+          Ready to restore <b>{checked.summary.business}</b>: {checked.summary.stores} store{checked.summary.stores === 1 ? '' : 's'}, {checked.summary.products} product{checked.summary.products === 1 ? '' : 's'}, {checked.summary.garments} garment{checked.summary.garments === 1 ? '' : 's'}, {checked.summary.counts} count{checked.summary.counts === 1 ? '' : 's'}, {checked.summary.movements} movement{checked.summary.movements === 1 ? '' : 's'}.
+        </Note>
+      )}
+      <Grid>
+        <Button onClick={closeSheet}>Cancel</Button>
+        {checked
+          ? <Button variant="danger" onClick={apply}>Restore & replace data</Button>
+          : <Button variant="primary" disabled={!text.trim()} onClick={() => check(text)}>Check backup</Button>}
+      </Grid>
+    </>
   );
 }

@@ -16,11 +16,11 @@ export function parseCsv(text) {
  * Inside Claude: the downloads capability. In a normal browser: a regular file download.
  * Returns false when neither works, so the caller can show the text to copy.
  */
-export async function offerFile(filename, text) {
+export async function offerFile(filename, text, mime = 'text/csv') {
   let dl = null; try { dl = window.claude?.use ? await window.claude.use('downloads') : null; } catch {}
   if (dl) { try { await dl.save({ filename, data: text }); return true; } catch (e) { if (e && e.code === 'cancelled') return true; } }
   if (!window.claude) {
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' })); a.download = filename;
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: mime })); a.download = filename;
     document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); return true;
   }
   return false;
