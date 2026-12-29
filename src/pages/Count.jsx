@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { S, saveDoc } from '../lib/store.js';
 import { storeById, zonesOf, gname, product, canWork, canManage, applyMove, garments } from '../lib/domain.js';
-import { openCount, lastCounts, startCount, simZoneTags, liveStats, savePass, classify, setRes, completeCount, propose, retagGarment, removeUnknownTag, zonesDone, firstUndone } from '../lib/count.js';
-import { fmtN, fmtDate, fmtTime, dur, pct, rnd, fmtEpc, normEpc } from '../lib/utils.js';
+import { openCount, lastCounts, startCount, liveStats, savePass, classify, setRes, completeCount, propose, retagGarment, removeUnknownTag, zonesDone, firstUndone, serialOfEpc } from '../lib/count.js';
+import { getReaderInfo, startInventorySession, subscribeTrigger, beep } from '../lib/reader.js';
+import { fmtN, fmtDate, fmtTime, dur, pct, fmtEpc, normEpc } from '../lib/utils.js';
 import { useSession, useStore, go } from '../session.jsx';
 import Shell from '../components/Shell.jsx';
 import { NeedWork, TagSearch } from '../components/shared.jsx';
@@ -49,32 +50,92 @@ function Ring({ done, total }) {
   );
 }
 
-/** Reading one zone. The simulated reader feeds tags in small batches, like a real handheld. */
+/** Reading one zone. Uses the native UHF reader when ready, otherwise the simulator. */
 function Scan({ c, kind, zone: rescanZone, onDone }) {
   const { me, run, toast } = useSession(); const zs = zonesOf(c.store); const done = zonesDone(c);
   const [zone, setZone] = useState(kind === 'rescan' ? rescanZone : firstUndone(c));
   const [power, setPower] = useState(kind === 'rescan' ? 'high' : 'normal');
   const [reading, setReading] = useState(false); const [ms, setMs] = useState(0); const [, tick] = useState(0); const [paste, setPaste] = useState('');
-  const got = useRef(new Map()); const queue = useRef([]); const t0 = useRef(0); const [drained, setDrained] = useState(false);
+  const [reader, setReader] = useState({ mode: 'sim', ready: false, message: '' });
+  const got = useRef(new Map()); const meta = useRef(new Map()); const sessionRef = useRef(null); const readingRef = useRef(false); const t0 = useRef(0); const [drained, setDrained] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    getReaderInfo().then((info) => { if (alive) setReader(info); });
+    return () => { alive = false; };
+  }, []);
   useEffect(() => {
     if (!reading) return;
-    const t = setInterval(() => {
-      queue.current.splice(0, 18 + rnd(18)).forEach((x) => got.current.set(x.e, (got.current.get(x.e) || 0) + x.c));
-      got.current.forEach((v, k) => { if (Math.random() < 0.05) got.current.set(k, v + 1); });
-      setMs(Date.now() - t0.current); setDrained(!queue.current.length); tick((n) => n + 1);
-    }, 140);
+    const t = setInterval(() => setMs(Date.now() - t0.current), 140);
     return () => clearInterval(t);
   }, [reading]);
-  const start = () => { queue.current = simZoneTags(c.store, zone, power).filter((x) => !got.current.has(x.e)); t0.current = Date.now() - ms; setDrained(false); setReading(true); };
-  const stop = () => { setReading(false); setMs(Date.now() - t0.current); };
+  useEffect(() => () => { readingRef.current = false; sessionRef.current?.stop?.(); sessionRef.current = null; }, []);
+  const stop = async () => {
+    readingRef.current = false;
+    setReading(false);
+    setMs(Date.now() - t0.current);
+    const s = sessionRef.current; sessionRef.current = null;
+    if (s) await s.stop();
+  };
+  const start = async () => {
+    if (readingRef.current || !canWork(me, c.store)) return;
+    readingRef.current = true;
+    t0.current = Date.now() - ms;
+    setDrained(false);
+    setReading(true);
+    try {
+      const s = await startInventorySession({
+        storeId: c.store,
+        zone,
+        power,
+        alreadyRead: new Set(got.current.keys()),
+        onBatch: (batch) => {
+          let sawNew = false;
+          batch.forEach((x) => {
+            const prev = got.current.get(x.e) || 0;
+            if (!prev) sawNew = true;
+            got.current.set(x.e, prev + (x.c || 1));
+            const m = meta.current.get(x.e);
+            meta.current.set(x.e, {
+              e: x.e,
+              c: prev + (x.c || 1),
+              rssi: x.rssi ?? m?.rssi,
+              rssiRaw: x.rssiRaw ?? m?.rssiRaw,
+              at: Date.now(),
+            });
+          });
+          if (sawNew) beep();
+          tick((n) => n + 1);
+        },
+        onDrained: () => setDrained(true),
+        onError: (err) => toast(err?.message || 'Reader error'),
+      });
+      if (!readingRef.current) { await s.stop(); return; }
+      sessionRef.current = s;
+    } catch {
+      readingRef.current = false;
+      setReading(false);
+    }
+  };
+  const startRef = useRef(start); const stopRef = useRef(stop);
+  startRef.current = start; stopRef.current = stop;
+  useEffect(() => {
+    let unsub = () => {};
+    subscribeTrigger((state) => {
+      if (state === 'down') startRef.current();
+      if (state === 'up') stopRef.current();
+    }).then((fn) => { unsub = fn; });
+    return () => unsub();
+  }, []);
   const save = () => run(async () => {
     await savePass(c, zone, kind, power, [...got.current].map(([e, n]) => ({ e, c: n })), ms, me);
     if (kind === 'rescan') { toast(`Rescan saved. ${classify(c).nd.filter((x) => x.state === 'open').length} still to investigate.`); onDone(); } else toast('Zone saved');
   });
   const finish = () => run(async () => { c.status = 'review'; await saveDoc('counts', c); });
-  const addPaste = () => { const eps = paste.split(/[\s,;]+/).map(normEpc).filter(Boolean); eps.forEach((e) => got.current.set(e, (got.current.get(e) || 0) + 1)); setPaste(''); toast(`${eps.length} reads added`); tick((n) => n + 1); };
+  const addPaste = () => { const eps = paste.split(/[\s,;]+/).map(normEpc).filter(Boolean); eps.forEach((e) => { const c = (got.current.get(e) || 0) + 1; got.current.set(e, c); meta.current.set(e, { e, c, at: Date.now() }); }); setPaste(''); toast(`${eps.length} reads added`); tick((n) => n + 1); };
   const L = liveStats(c, got.current.keys()); const n = got.current.size; const allDone = zs.every((_, i) => done.has(i));
   const cats = [...new Set(S.config.products.map((p) => p.category))];
+  const expSet = new Set(c.expected);
+  const liveRows = [...meta.current.values()].sort((a, b) => b.at - a.at).slice(0, 12);
   return (
     <Shell title={'Morning count · ' + storeById(c.store).name} sub={c.id} narrow>
       {c.locked && <div><Chip kind="warn">Store locked: billing and transfers paused</Chip></div>}
@@ -97,17 +158,42 @@ function Scan({ c, kind, zone: rescanZone, onDone }) {
       </Card>
       <Between><H3>By category</H3>{L.unk > 0 && <Chip kind="warn">{L.unk} unknown tag{L.unk > 1 ? 's' : ''}</Chip>}</Between>
       <Grid cols={3}>{cats.map((k) => <div key={k} className="bg-surface border border-line rounded-xl px-3 py-2.5"><span className="block text-xs text-muted">{k}</span><b className="text-xl font-semibold">{fmtN(L.cats[k] || 0)}</b></div>)}</Grid>
+      {liveRows.length > 0 && (
+        <Card flush>
+          <div className="flex justify-between items-center px-4 py-2.5 border-b border-line2">
+            <H3 className="m-0">Recent scanned tags</H3>
+            <span className="text-xs text-muted">{fmtN(n)} unique</span>
+          </div>
+          <div className="max-h-56 overflow-y-auto divide-y divide-line2">
+            {liveRows.map((row) => {
+              const serial = serialOfEpc(row.e);
+              const isExp = serial && expSet.has(serial);
+              const sig = typeof row.rssi === 'number' && row.rssi < 0 ? `${row.rssi} dBm` : typeof row.rssiRaw === 'number' ? `RSSI ${row.rssiRaw}` : '';
+              return (
+                <div key={row.e} className="flex items-center justify-between gap-2 px-4 py-2 text-xs">
+                  <div className="min-w-0 flex flex-col gap-0.5">
+                    <Mono className="truncate">{fmtEpc(row.e)}</Mono>
+                    <span className="text-muted">×{row.c}{sig ? ` · ${sig}` : ''}</span>
+                  </div>
+                  <Chip kind={isExp ? 'ok' : serial ? 'info' : 'warn'}>{isExp ? 'Expected' : serial ? 'Other' : 'Unknown'}</Chip>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
       <Field label="Reader power"><select className={inputCls} value={power} disabled={reading} onChange={(e) => setPower(e.target.value)}><option value="normal">Normal (26 dBm)</option><option value="high">High (30 dBm) for dense stacks</option></select></Field>
       <details className="bg-surface border border-line rounded-xl p-4"><summary className="text-[13px] cursor-pointer">Using a real reader? Paste or type its reads here</summary>
         <textarea className={cx(areaCls, 'mt-2')} value={paste} onChange={(e) => setPaste(e.target.value)} placeholder="One tag number per line (keyboard-wedge output or a CSV export)" />
         <Button size="sm" className="mt-2" onClick={addPaste}>Add these reads</Button></details>
       <FooterBar>
-        <Button variant="primary" size="lg" disabled={!canWork(me, c.store)} onClick={reading ? stop : start}>{reading ? 'Stop reading' : n ? 'Read more' : 'Start reading (simulated)'}</Button>
+        <Button variant="primary" size="lg" disabled={!canWork(me, c.store)} onClick={reading ? stop : start}>{reading ? 'Stop reading' : n ? 'Read more' : reader.ready ? 'Start reading' : 'Start reading (simulated)'}</Button>
+        {reader.mode === 'native-stub' && <span className="text-xs text-muted text-center">Android shell active · vendor UHF SDK not wired yet (using simulator).</span>}
         <Grid>
           <Button disabled={!n || reading} onClick={save}>{kind === 'rescan' ? 'Save rescan' : 'Save zone and continue'}</Button>
           {kind === 'rescan' ? <Button onClick={onDone}>Back to review</Button> : <Button variant={allDone ? 'primary' : 'default'} disabled={!allDone || reading || n > 0} onClick={finish}>Finish scanning</Button>}
         </Grid>
-        {n > 0 && !reading && <TextBtn onClick={() => { got.current = new Map(); setMs(0); tick((x) => x + 1); }}>Discard this pass</TextBtn>}
+        {n > 0 && !reading && <TextBtn onClick={() => { got.current = new Map(); meta.current = new Map(); setMs(0); tick((x) => x + 1); }}>Discard this pass</TextBtn>}
       </FooterBar>
     </Shell>
   );

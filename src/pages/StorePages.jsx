@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { S } from '../lib/store.js';
+import { getReaderInfo, scanSingleTag, startInventorySession, subscribeTrigger, beep } from '../lib/reader.js';
 import { STATUS, MoveError, identify, product, storeById, zonesOf, gname, pname, person, roleLabel, canWork, applyMove, registerGarments, lockedStore, garments } from '../lib/domain.js';
 import { openCount, lastCounts, retagGarment } from '../lib/count.js';
 import { saveDoc } from '../lib/store.js';
@@ -59,13 +60,29 @@ export function Home() {
 
 /* ---------- find ---------- */
 export function Find() {
-  const sid = useStore(); const { openSheet } = useSession(); const [code, setCode] = useState(''); const [found, setFound] = useState('');
+  const sid = useStore(); const { openSheet, toast } = useSession(); const [code, setCode] = useState(''); const [found, setFound] = useState('');
+  const [reader, setReader] = useState({ ready: false }); const [scanning, setScanning] = useState(false);
+  useEffect(() => { let alive = true; getReaderInfo().then((i) => { if (alive) setReader(i); }); return () => { alive = false; }; }, []);
   const r = found ? identify(found) : null;
   const random = () => { const gs = garments().filter((g) => g.at === sid && g.st === 'in_stock'); if (gs.length) { const s = gs[rnd(gs.length)].s; setCode(s); setFound(s); } };
+  const hwScan = async () => {
+    if (scanning) return;
+    setScanning(true);
+    try {
+      const epc = await scanSingleTag({ power: 'test', durationMs: 650, onError: (e) => toast(e?.message || 'Scan failed') });
+      if (epc) { setCode(epc); setFound(epc); } else toast('No tag detected nearby.');
+    } finally { setScanning(false); }
+  };
+  const hwRef = useRef(hwScan); hwRef.current = hwScan;
+  useEffect(() => {
+    let unsub = () => {};
+    subscribeTrigger((state) => { if (state === 'down') hwRef.current(); }).then((fn) => { unsub = fn; });
+    return () => unsub();
+  }, []);
   return (
     <Shell title="Find a garment" sub={storeById(sid).name} narrow>
       <Field label="Scan the serial, read the tag or type a product code"><ScanInput value={code} onChange={(e) => setCode(e.target.value)} onEnter={() => setFound(code)} placeholder="S-0000123, tag number or SKU" /></Field>
-      <Row><Button variant="primary" onClick={() => setFound(code)}>Find</Button><Button onClick={random}>Simulate a scan</Button></Row>
+      <Row><Button variant="primary" onClick={() => setFound(code)}>Find</Button>{reader.ready ? <Button disabled={scanning} onClick={hwScan}>{scanning ? 'Scanning…' : 'Scan tag'}</Button> : <Button onClick={random}>Simulate a scan</Button>}</Row>
       {r?.type === 'garment' && <><GarmentCard g={r.g} by={r.by} /><Grid><Button variant="primary" onClick={() => openSheet(() => <TagSearch serial={r.g.s} />)}>Tag search</Button><Button onClick={() => go('retag/' + r.g.s)}>Replace tag</Button></Grid></>}
       {r?.type === 'product' && <VariantsCard p={r.p} sid={sid} />}
       {r?.type === 'unknown' && <Note tone="warn">Tag {fmtEpc(r.epc)} isn't registered to any garment.</Note>}
@@ -100,10 +117,26 @@ function GarmentList({ title, items, onRemove }) {
 
 /* ---------- bill ---------- */
 export function Bill() {
-  const sid = useStore(); const { me, run } = useSession(); const lk = lockedStore(sid);
+  const sid = useStore(); const { me, run, toast } = useSession(); const lk = lockedStore(sid);
   const [cart, setCart] = useState([]); const [code, setCode] = useState(''); const [last, setLast] = useState(null);
+  const [reader, setReader] = useState({ ready: false }); const [scanning, setScanning] = useState(false);
+  useEffect(() => { let alive = true; getReaderInfo().then((i) => { if (alive) setReader(i); }); return () => { alive = false; }; }, []);
   const items = cart.map((s) => S.g.get(s)).filter(Boolean); const total = items.reduce((a, g) => a + (product(g.k)?.mrp || 0), 0);
-  const add = () => run(async () => { setLast(null); setCart(addToList(cart, code, sid, 'in_stock', 'in stock here')); setCode(''); });
+  const add = (val) => run(async () => { const c = val ?? code; setLast(null); setCart((prev) => addToList(prev, c, sid, 'in_stock', 'in stock here')); setCode(''); });
+  const hwScan = async () => {
+    if (scanning) return;
+    setScanning(true);
+    try {
+      const epc = await scanSingleTag({ power: 'test', durationMs: 650, onError: (e) => toast(e?.message || 'Scan failed') });
+      if (epc) { setCode(epc); await add(epc); } else toast('No tag detected nearby.');
+    } finally { setScanning(false); }
+  };
+  const hwRef = useRef(hwScan); hwRef.current = hwScan;
+  useEffect(() => {
+    let unsub = () => {};
+    subscribeTrigger((state) => { if (state === 'down') hwRef.current(); }).then((fn) => { unsub = fn; });
+    return () => unsub();
+  }, []);
   const done = () => run(async () => {
     if (lockedStore(sid)) throw new MoveError('Billing is paused during the count.');
     const bill = 'B-' + ymd().d + '-' + rid(); await applyMove(cart, 'sale', { by: me, bill, ref: bill }); setCart([]); setLast(bill);
@@ -113,8 +146,8 @@ export function Bill() {
       <NeedWork sid={sid} />
       {lk && <Note tone="warn">Billing is paused while the morning count is running ({lk.id}).</Note>}
       {last && <Note>Sale saved as bill {last}.</Note>}
-      <Field label="Scan the serial barcode or read the tag"><ScanInput id="bill-in" value={code} onChange={(e) => setCode(e.target.value)} onEnter={add} placeholder="S-0000123 or tag number" /></Field>
-      <Row><Button variant="primary" onClick={add}>Add</Button><Button onClick={() => { const s = randomInStock(sid, cart); if (s) { setCart([...cart, s]); setLast(null); } }}>Simulate a scan</Button></Row>
+      <Field label="Scan the serial barcode or read the tag"><ScanInput id="bill-in" value={code} onChange={(e) => setCode(e.target.value)} onEnter={() => add()} placeholder="S-0000123 or tag number" /></Field>
+      <Row><Button variant="primary" onClick={() => add()}>Add</Button>{reader.ready ? <Button disabled={scanning} onClick={hwScan}>{scanning ? 'Scanning…' : 'Scan tag'}</Button> : <Button onClick={() => { const s = randomInStock(sid, cart); if (s) { setCart([...cart, s]); setLast(null); } }}>Simulate a scan</Button>}</Row>
       <Card flush>
         <CardHead title="On this bill" right={<span className="text-[13px] text-muted">{plural(items.length, 'piece')}</span>} />
         {items.length ? items.map((g) => <Item key={g.s}><ItemText title={gname(g)} sub={g.s} mono /><Row><b>{rupees(product(g.k).mrp)}</b><Button size="sm" onClick={() => setCart(cart.filter((x) => x !== g.s))} aria-label={'Remove ' + gname(g)}>Remove</Button></Row></Item>) : <Empty>Nothing scanned yet.</Empty>}
@@ -129,9 +162,25 @@ export function Bill() {
 /* ---------- returns ---------- */
 export function Returns() {
   const sid = useStore(); const { me, run, toast } = useSession(); const [code, setCode] = useState(''); const [ret, setRet] = useState(null);
+  const [reader, setReader] = useState({ ready: false }); const [scanning, setScanning] = useState(false);
+  useEffect(() => { let alive = true; getReaderInfo().then((i) => { if (alive) setReader(i); }); return () => { alive = false; }; }, []);
   const waiting = garments().filter((g) => g.st === 'returned' && g.at === sid); const work = canWork(me, sid);
   const m = ret ? S.g.get(ret) : null; const sale = m && S.ledger.filter((e) => e.s === m.s && e.k === 'sale').pop();
   const look = (c) => run(async () => { const r = identify(c); if (r.type !== 'garment') throw new MoveError('No garment matches that.'); if (r.g.st !== 'sold') throw new MoveError(`${r.g.s} is ${STATUS[r.g.st][0].toLowerCase()}, so it can't be returned.`); setRet(r.g.s); });
+  const hwScan = async () => {
+    if (scanning) return;
+    setScanning(true);
+    try {
+      const epc = await scanSingleTag({ power: 'test', durationMs: 650, onError: (e) => toast(e?.message || 'Scan failed') });
+      if (epc) { setCode(epc); await look(epc); } else toast('No tag detected nearby.');
+    } finally { setScanning(false); }
+  };
+  const hwRef = useRef(hwScan); hwRef.current = hwScan;
+  useEffect(() => {
+    let unsub = () => {};
+    subscribeTrigger((state) => { if (state === 'down') hwRef.current(); }).then((fn) => { unsub = fn; });
+    return () => unsub();
+  }, []);
   const receive = () => run(async () => { await applyMove([ret], 'return_received', { by: me, store: sid, ref: S.g.get(ret).b }); setRet(null); toast('Return received. Inspect it below.'); });
   const inspect = (s, ok) => run(async () => { const g = S.g.get(s); if (ok) { g.z = rnd(zonesOf(sid).length); g.ph = 'ok'; } await applyMove([s], ok ? 'return_restocked' : 'return_rejected', { by: me, ref: g.b, note: ok ? 'Inspected: saleable' : 'Inspected: not saleable' }); toast(ok ? 'Back in stock' : 'Written off as not saleable'); });
   return (
@@ -140,7 +189,7 @@ export function Returns() {
       <Card className="flex flex-col gap-2.5">
         <H2>Take back a garment</H2>
         <Field label="Scan its serial barcode or read the tag"><ScanInput value={code} onChange={(e) => setCode(e.target.value)} onEnter={() => look(code)} /></Field>
-        <Row><Button variant="primary" onClick={() => look(code)}>Look up</Button><Button onClick={() => { const gs = garments().filter((g) => g.st === 'sold'); if (gs.length) setRet(gs[rnd(gs.length)].s); }}>Simulate a scan</Button></Row>
+        <Row><Button variant="primary" onClick={() => look(code)}>Look up</Button>{reader.ready ? <Button disabled={scanning} onClick={hwScan}>{scanning ? 'Scanning…' : 'Scan tag'}</Button> : <Button onClick={() => { const gs = garments().filter((g) => g.st === 'sold'); if (gs.length) setRet(gs[rnd(gs.length)].s); }}>Simulate a scan</Button>}</Row>
         {m && <><div className="bg-accent-soft text-accent-ink rounded-[10px] px-3 py-2.5 flex flex-col gap-0.5 text-sm"><b>Matched to bill {m.b || '–'}</b><span>{gname(m)} · {rupees(product(m.k).mrp)}</span>{sale && <span className="text-[13px]">Sold {fmtDT(sale.at)} at {storeById(sale.st)?.name} by {pname(sale.by)}</span>}</div><Button variant="primary" onClick={receive} disabled={!work}>Receive return</Button></>}
       </Card>
       <Card flush>
@@ -208,23 +257,136 @@ export function Retag({ param }) {
 export function Opening() {
   const sid = useStore(); const { me, run, toast } = useSession();
   const [sku, setSku] = useState(S.config.products[0]?.sku); const [hand, setHand] = useState(''); const [read, setRead] = useState(null);
+  const [reader, setReader] = useState({ ready: false }); const [reading, setReading] = useState(false);
+  const [epcs, setEpcs] = useState([]); // real EPCs scanned on hardware
+  const [skipped, setSkipped] = useState([]); // already-registered EPCs seen
+  const sessionRef = useRef(null); const readingRef = useRef(false); const seenRef = useRef(new Set()); const skippedRef = useRef(new Set());
+  useEffect(() => { let alive = true; getReaderInfo().then((i) => { if (alive) setReader(i); }); return () => { alive = false; }; }, []);
+  useEffect(() => () => { readingRef.current = false; sessionRef.current?.stop?.(); sessionRef.current = null; }, []);
+  const stopScan = async () => {
+    readingRef.current = false;
+    setReading(false);
+    const s = sessionRef.current; sessionRef.current = null;
+    if (s) await s.stop();
+  };
+  const startScan = async () => {
+    if (readingRef.current || !canWork(me, sid) || !reader.ready) return;
+    readingRef.current = true;
+    setReading(true);
+    try {
+      const s = await startInventorySession({
+        storeId: sid,
+        zone: 0,
+        power: 'test',
+        alreadyRead: new Set([...seenRef.current, ...skippedRef.current]),
+        onBatch: (batch) => {
+          let addedNew = false;
+          const nextNew = [];
+          const nextSkip = [];
+          for (const x of batch) {
+            if (seenRef.current.has(x.e) || skippedRef.current.has(x.e)) continue;
+            if (S.byEpc.has(x.e) || S.retired.has(x.e)) {
+              skippedRef.current.add(x.e);
+              nextSkip.push(x.e);
+            } else {
+              seenRef.current.add(x.e);
+              nextNew.push(x.e);
+              addedNew = true;
+            }
+          }
+          if (nextNew.length) {
+            setEpcs([...seenRef.current]);
+            setRead(seenRef.current.size);
+          }
+          if (nextSkip.length) setSkipped([...skippedRef.current]);
+          if (addedNew) beep();
+        },
+        onError: (err) => toast(err?.message || 'Scan failed'),
+      });
+      if (!readingRef.current) { await s.stop(); return; }
+      sessionRef.current = s;
+    } catch {
+      readingRef.current = false;
+      setReading(false);
+    }
+  };
+  const startRef = useRef(startScan); const stopRef = useRef(stopScan);
+  startRef.current = startScan; stopRef.current = stopScan;
+  useEffect(() => {
+    let unsub = () => {};
+    subscribeTrigger((state) => {
+      if (state === 'down') startRef.current();
+      if (state === 'up') stopRef.current();
+    }).then((fn) => { unsub = fn; });
+    return () => unsub();
+  }, []);
+  const clearPile = () => { seenRef.current = new Set(); skippedRef.current = new Set(); setEpcs([]); setSkipped([]); setRead(null); };
+  const removeEpc = (e) => { seenRef.current.delete(e); const next = [...seenRef.current]; setEpcs(next); setRead(next.length || null); };
   if (!S.config.products.length) return <Shell title="Opening stock" sub={storeById(sid).name} narrow><Note>Add products in the <a href="#/catalogue">catalogue</a> first.</Note></Shell>;
-  const done = garments().filter((g) => g.at === sid && g.st === 'in_stock').length; const match = read != null && Number(hand) === read;
-  const register = () => run(async () => { const r = registerGarments(sku, read, { store: sid, kind: 'opening_stock', by: me, ref: 'OPN-' + ymd().d }); await r.done; toast(`${read} garments registered`); setHand(''); setRead(null); });
+  const done = garments().filter((g) => g.at === sid && g.st === 'in_stock').length; const match = read != null && Number(hand) === read && read > 0;
+  const register = () => run(async () => {
+    if (reader.ready) {
+      if (!epcs.length) throw new MoveError('Scan at least one new tag first.');
+      const r = registerGarments(sku, null, { store: sid, kind: 'opening_stock', by: me, ref: 'OPN-' + ymd().d, epcs: [...epcs] });
+      await r.done;
+      toast(`${epcs.length} real tag${epcs.length > 1 ? 's' : ''} registered to ${sku}`);
+    } else {
+      const r = registerGarments(sku, read, { store: sid, kind: 'opening_stock', by: me, ref: 'OPN-' + ymd().d });
+      await r.done;
+      toast(`${read} garments registered`);
+    }
+    setHand(''); clearPile();
+  });
   return (
     <Shell title="Opening stock" sub={storeById(sid).name} narrow>
       <NeedWork sid={sid} />
       <span className="text-[13px] text-muted">Tag and register what is already in the store, one pile at a time. {fmtN(done)} garments registered here so far.</span>
-      <Field label="1. Pick the product on this pile"><select className={inputCls} value={sku} onChange={(e) => { setSku(e.target.value); setRead(null); }}>{S.config.products.map((p) => <option key={p.sku} value={p.sku}>{p.sku} · {p.name} · {p.size}</option>)}</select></Field>
+      <Field label="1. Pick the product on this pile"><select className={inputCls} value={sku} disabled={reading} onChange={(e) => { setSku(e.target.value); clearPile(); }}>{S.config.products.map((p) => <option key={p.sku} value={p.sku}>{p.sku} · {p.name} · {p.size}</option>)}</select></Field>
       <Field label="2. How many pieces did you count by hand?"><input type="number" min="1" max="500" inputMode="numeric" className={cx(inputCls, 'max-w-40')} value={hand} onChange={(e) => setHand(e.target.value)} /></Field>
       <Card className="flex flex-col gap-2.5">
-        <span className="text-[13px]">3. Attach one tag per piece, then read only this pile</span>
-        <div className="flex items-baseline gap-2.5"><b className="text-5xl leading-none">{read ?? '–'}</b><span>new tags read</span></div>
+        <span className="text-[13px]">3. Attach one tag per piece, then read only this pile{reader.ready ? ' (20 dBm close range)' : ''}</span>
+        <div className="flex items-baseline gap-2.5"><b className="text-5xl leading-none">{read ?? '–'}</b><span>new tag{read === 1 ? '' : 's'} read</span></div>
         {read != null && <div><Chip kind={match ? 'ok' : 'warn'}>{match ? 'Matches your hand count' : `Doesn't match: you counted ${hand || 0}`}</Chip></div>}
-        <Button onClick={() => { const h = Number(hand); if (!h) return toast('Enter your hand count first.'); setRead(Math.random() < 0.85 ? h : h - 1); }}>Read the pile (simulated)</Button>
+        {reader.ready ? (
+          <Row>
+            <Button variant={reading ? 'danger' : 'primary'} disabled={!canWork(me, sid)} onClick={reading ? stopScan : startScan}>{reading ? 'Stop reading' : epcs.length ? 'Read more' : 'Scan pile'}</Button>
+            {(epcs.length > 0 || skipped.length > 0) && !reading && <Button onClick={clearPile}>Clear</Button>}
+          </Row>
+        ) : (
+          <Button onClick={() => { const h = Number(hand); if (!h) return toast('Enter your hand count first.'); setRead(Math.random() < 0.85 ? h : h - 1); }}>Read the pile (simulated)</Button>
+        )}
       </Card>
-      {read != null && !match && <Note tone="warn">Recount the pile before registering. The baseline must be checked by hand.</Note>}
-      <FooterBar><Button variant="primary" size="lg" disabled={!match || !canWork(me, sid)} onClick={register}>Register {read || ''} garments</Button></FooterBar>
+      {epcs.length > 0 && (
+        <Card flush>
+          <CardHead title="New tags to register" right={<span className="text-xs text-muted">{epcs.length}</span>} />
+          <div className="max-h-56 overflow-y-auto divide-y divide-line2">
+            {epcs.map((e) => (
+              <div key={e} className="flex items-center justify-between gap-2 px-4 py-2 text-xs">
+                <Mono className="truncate">{fmtEpc(e)}</Mono>
+                <Row><Chip kind="ok">New</Chip>{!reading && <Button size="sm" onClick={() => removeEpc(e)}>Remove</Button>}</Row>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+      {skipped.length > 0 && (
+        <Card flush>
+          <CardHead title="Already registered (skipped)" right={<span className="text-xs text-muted">{skipped.length}</span>} />
+          <div className="max-h-40 overflow-y-auto divide-y divide-line2">
+            {skipped.map((e) => {
+              const s = S.byEpc.get(e); const g = s ? S.g.get(s) : null;
+              return (
+                <div key={e} className="flex items-center justify-between gap-2 px-4 py-2 text-xs">
+                  <div className="min-w-0 flex flex-col gap-0.5"><Mono className="truncate">{fmtEpc(e)}</Mono>{g && <span className="text-muted">{gname(g)} · {g.s}</span>}</div>
+                  <Chip kind="warn">Registered</Chip>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+      {read != null && !match && <Note tone="warn">Recount the pile (or enter the matching hand count above) before registering. The baseline must be checked by hand.</Note>}
+      <FooterBar><Button variant="primary" size="lg" disabled={!match || reading || !canWork(me, sid)} onClick={register}>Register {read || ''} garment{read === 1 ? '' : 's'}</Button></FooterBar>
     </Shell>
   );
 }

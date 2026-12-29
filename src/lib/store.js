@@ -65,9 +65,93 @@ export function onCollection(col, docs) {
   if (!S.ready && COLS.every((c) => S.seen.has(c))) S.ready = true;
   notify();
 }
-/** Connects to storage: the artifact database inside Claude, browser storage otherwise. */
+/** Supabase PostgreSQL store with live Realtime sync across CX1000, PC, and Vercel. */
+export function SupabaseStore(client, table = 'rfid_docs') {
+  const chains = new Map();
+  const latest = new Map();
+  const cache = new Map();
+  const splitPath = (path) => {
+    const i = path.indexOf('/');
+    return [path.slice(0, i), path.slice(i + 1)];
+  };
+  const emit = (col, cb) => {
+    const m = cache.get(col) || new Map();
+    cb([...m.entries()].map(([id, data]) => ({ id, data })));
+  };
+  return {
+    mode: 'supabase',
+    subscribe(col, cb, onErr) {
+      if (!cache.has(col)) cache.set(col, new Map());
+      // Initial load
+      client.from(table).select('id,data').eq('col', col).then(({ data, error }) => {
+        if (error) { onErr?.(error); cb([]); return; }
+        const m = new Map();
+        for (const row of data || []) if (row.data) m.set(row.id, row.data);
+        cache.set(col, m);
+        emit(col, cb);
+      }, (e) => { onErr?.(e); cb([]); });
+      // Live changes from other devices
+      client
+        .channel(`rfid_docs:${col}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table, filter: `col=eq.${col}` }, (payload) => {
+          const m = cache.get(col) || new Map();
+          if (payload.eventType === 'DELETE') {
+            if (payload.old?.id) m.delete(payload.old.id);
+          } else if (payload.new?.id && payload.new.data) {
+            m.set(payload.new.id, payload.new.data);
+          }
+          cache.set(col, m);
+          emit(col, cb);
+        })
+        .subscribe();
+    },
+    set(path, data) {
+      latest.set(path, data);
+      const run = (chains.get(path) || Promise.resolve()).then(async () => {
+        if (!latest.has(path)) return;
+        const d = latest.get(path);
+        latest.delete(path);
+        const [col, id] = splitPath(path);
+        const m = cache.get(col) || new Map();
+        m.set(id, d);
+        cache.set(col, m);
+        const { error } = await client.from(table).upsert({ col, id, data: d }, { onConflict: 'col,id' });
+        if (error) throw error;
+      });
+      const safe = run.catch((e) => events.onWriteError(e));
+      chains.set(path, safe);
+      return safe;
+    },
+    async del(path) {
+      await (chains.get(path) || Promise.resolve());
+      const [col, id] = splitPath(path);
+      const m = cache.get(col);
+      if (m) m.delete(id);
+      try {
+        const { error } = await client.from(table).delete().eq('col', col).eq('id', id);
+        if (error) throw error;
+      } catch (e) {
+        events.onWriteError(e);
+      }
+    },
+  };
+}
+/** Connects to storage: Supabase (if configured), Claude artifact DB, or browser localStorage. */
 export async function connect(adapter) {
   let store = adapter;
+  if (!store) {
+    const isTest = import.meta.env?.MODE === 'test';
+    const sbUrl = isTest ? null : import.meta.env?.VITE_SUPABASE_URL;
+    const sbKey = isTest ? null : import.meta.env?.VITE_SUPABASE_ANON_KEY;
+    if (sbUrl && sbKey) {
+      try {
+        const { createClient } = await import('@supabase/supabase-js');
+        store = SupabaseStore(createClient(sbUrl, sbKey));
+      } catch (e) {
+        console.warn('Supabase init failed, falling back to LocalStore:', e);
+      }
+    }
+  }
   if (!store) {
     let db = null;
     try { if (typeof window !== 'undefined' && window.claude && window.claude.use) db = await window.claude.use('db'); } catch (e) { console.warn(e); }

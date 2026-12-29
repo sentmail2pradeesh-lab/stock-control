@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { S } from '../lib/store.js';
 import { person, myStores, roleLabel } from '../lib/domain.js';
+import { getReaderInfo } from '../lib/reader.js';
 import { useSession, useStore } from '../session.jsx';
 import { cx, Chip } from './ui.jsx';
 
@@ -13,10 +14,23 @@ const Badge = ({ n }) => (n ? <span className="bg-[#E08A2E] text-[#1A1F1C] text-
 /** Sidebar on desktop, drawer on phones, top bar with store and user. */
 export default function Shell({ title, sub, narrow, children }) {
   const { me, setStoreId, route, openSheet } = useSession(); const sid = useStore(); const [open, setOpen] = useState(false);
+  const [reader, setReader] = useState(null);
+  useEffect(() => { let alive = true; getReaderInfo().then((i) => { if (alive) setReader(i); }); return () => { alive = false; }; }, []);
   const pend = Object.values(S.approvals).filter((a) => a.status === 'pending').length;
   const inb = Object.values(S.inbound).filter((d) => d.status === 'open' && d.to === sid).length;
   const badge = { approvals: pend, receive: inb };
-  const mode = S.store.mode === 'shared' ? 'Demo: the reader is simulated. Data is shared live with everyone who opens this page.' : 'Demo: the reader is simulated. Data is saved in this browser only.';
+  const storageLabel = S.store.mode === 'supabase'
+    ? 'Cloud DB synced (Supabase).'
+    : S.store.mode === 'shared'
+      ? 'Data is shared live with everyone who opens this page.'
+      : 'Data is saved on this device only.';
+  const mode = reader?.ready
+    ? `Hardware reader connected (${reader.region || 'UHF'}). ${storageLabel}`
+    : S.store.mode === 'supabase'
+      ? `Demo: the reader is simulated. ${storageLabel}`
+      : S.store.mode === 'shared'
+        ? `Demo: the reader is simulated. ${storageLabel}`
+        : `Demo: the reader is simulated. Data is saved in this browser only.`;
   return (
     <div className="flex min-h-screen">
       {/* CHANGED: thin dark scrollbar on the sidebar */}
@@ -33,8 +47,8 @@ export default function Shell({ title, sub, narrow, children }) {
         ))}
       </nav>
       {open && <div className="fixed inset-0 bg-black/45 z-20 lg:hidden" onClick={() => setOpen(false)} />}
-      <div className="flex-1 min-w-0 flex flex-col">
-        <div className="text-xs bg-info-soft text-info px-3 py-1.5 text-center">{mode}{S.readOnly ? ' You have view-only access.' : ''}</div>
+      <div className="flex-1 min-w-0 flex flex-col pb-[env(safe-area-inset-bottom,0px)]">
+        <div className={cx('text-xs px-3 pb-1.5 pt-[calc(6px+env(safe-area-inset-top,0px))] text-center', reader?.ready ? 'bg-accent-soft text-accent' : 'bg-info-soft text-info')}>{mode}{S.readOnly ? ' You have view-only access.' : ''}</div>
         <header className="bg-chrome text-white px-4 py-2.5 flex items-center gap-2.5 sticky top-[env(safe-area-inset-top,0px)] z-10">
           <button type="button" onClick={() => setOpen(true)} aria-label="Menu" className="lg:hidden inline-flex items-center justify-center w-10 h-10 rounded-lg bg-transparent border-0 text-white cursor-pointer">
             <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>

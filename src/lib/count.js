@@ -56,7 +56,8 @@ export function classify(c) {
 }
 /** Live totals during scanning, including reads not saved yet. */
 export function liveStats(c, extraEpcs) {
-  const exp = new Set(c.expected); const reads = readSet(c); extraEpcs.forEach((e) => reads.add(e));
+  const exp = new Set(c.expected); const reads = readSet(c);
+  if (extraEpcs) for (const e of extraEpcs) reads.add(e);
   let det = 0, unk = 0; const cats = {};
   for (const e of reads) { const s = serialOfEpc(e); if (s && exp.has(s)) { det++; const p = product(S.g.get(s).k); cats[p.category] = (cats[p.category] || 0) + 1; } else if (!s) unk++; }
   return { det, unk, cats, exp: exp.size };

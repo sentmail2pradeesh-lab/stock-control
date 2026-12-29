@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { S, saveDoc } from '../lib/store.js';
 import { gname, canWork, canManage, applyMove, registerGarments, zonesOf, pname } from '../lib/domain.js';
+import { getReaderInfo, scanCarton, subscribeTrigger, beep } from '../lib/reader.js';
 import { fmtN, fmtDate, fmtDT, fmtEpc, rnd } from '../lib/utils.js';
 import { useSession, useStore } from '../session.jsx';
 import Shell from '../components/Shell.jsx';
@@ -31,15 +32,40 @@ export function Receive({ param }) {
 
 function ReceiveDoc({ d }) {
   const { me, run, toast } = useSession();
+  const [reader, setReader] = useState({ mode: 'sim', ready: false });
+  const [scanning, setScanning] = useState(false);
+  useEffect(() => { let alive = true; getReaderInfo().then((i) => { if (alive) setReader(i); }); return () => { alive = false; }; }, []);
   const lines = pending(d); const reads = new Set(d.reads);
   const matched = lines.filter((s) => reads.has(S.g.get(s).e)); const short = lines.filter((s) => !reads.has(S.g.get(s).e));
   const unknown = d.reads.filter((e) => !S.byEpc.has(e) && !S.retired.has(e)); const work = canWork(me, d.to);
   const undecided = short.filter((s) => !d.res[s]).length + unknown.filter((e) => !d.res[e]).length;
   const setRes = (k, v) => run(async () => { d.res[k] = v; await saveDoc('inbound', d); });
   const scan = () => run(async () => {
-    const tags = pending(d).map((s) => S.g.get(s)).filter((g) => g.ph === 'ok' && !g.stay && Math.random() < 0.995).map((g) => g.e);
-    d.reads = [...tags, ...((S.config.sim.carton[d.id] || {}).unknown || [])]; await saveDoc('inbound', d);
+    if (scanning) return;
+    setScanning(true);
+    try {
+      d.reads = await scanCarton({
+        power: 'high',
+        simulateFn: () => {
+          const tags = pending(d).map((s) => S.g.get(s)).filter((g) => g.ph === 'ok' && !g.stay && Math.random() < 0.995).map((g) => g.e);
+          return [...tags, ...((S.config.sim.carton[d.id] || {}).unknown || [])];
+        },
+        onError: (err) => toast(err?.message || 'Carton scan failed'),
+      });
+      if (reader.ready && d.reads.length) beep();
+      await saveDoc('inbound', d);
+    } finally {
+      setScanning(false);
+    }
   });
+  const scanRef = useRef(scan);
+  scanRef.current = scan;
+  useEffect(() => {
+    if (d.status !== 'open' || !work) return undefined;
+    let unsub = () => {};
+    subscribeTrigger((state) => { if (state === 'down') scanRef.current(); }).then((fn) => { unsub = fn; });
+    return () => unsub();
+  }, [d.status, work]);
   const accept = () => run(async () => {
     const inn = lines.filter((s) => reads.has(S.g.get(s).e) || d.res[s] === 'found'); const out = lines.filter((s) => ['short', 'lost'].includes(d.res[s]));
     inn.forEach((s) => { const g = S.g.get(s); g.z = rnd(zonesOf(d.to).length); g.ph = 'ok'; });
@@ -60,7 +86,7 @@ function ReceiveDoc({ d }) {
       <Card className="flex flex-col gap-2.5">
         <div className="flex justify-between items-center"><H2>{d.reads.length ? 'Carton scanned' : 'Scan the carton'}</H2><span className="text-[13px] text-muted">{d.reads.length ? fmtN(d.reads.length) + ' tags read' : 'No need to open it'}</span></div>
         <div className="grid grid-cols-4 gap-2"><Stat label="On list" v={lines.length} /><Stat label="Matched" v={d.reads.length ? matched.length : '–'} cls="text-accent" /><Stat label="Short" v={d.reads.length ? short.length : '–'} cls="text-warn" /><Stat label="Unknown" v={d.reads.length ? unknown.length : '–'} cls="text-warn" /></div>
-        {d.status === 'open' && <Button variant={d.reads.length ? 'default' : 'primary'} disabled={!work} onClick={scan}>{d.reads.length ? 'Scan again' : 'Scan carton (simulated)'}</Button>}
+        {d.status === 'open' && <Button variant={d.reads.length ? 'default' : 'primary'} disabled={!work || scanning} onClick={scan}>{scanning ? 'Scanning carton…' : d.reads.length ? 'Scan again' : reader.ready ? 'Scan carton' : 'Scan carton (simulated)'}</Button>}
       </Card>
       {d.reads.length > 0 && short.length > 0 && <><H3>Shortages · on the list, not read</H3><Card flush>{short.map((s) => (
         <Item key={s} className="flex-wrap"><ItemText title={gname(S.g.get(s))} sub={s} mono />

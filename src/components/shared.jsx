@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { S } from '../lib/store.js';
 import { STATUS, product, storeById, gname, pname, person, canWork, KIND } from '../lib/domain.js';
 import { setRes } from '../lib/count.js';
+import { startTagSearch } from '../lib/reader.js';
 import { fmtEpc, rupees, fmtDT } from '../lib/utils.js';
 import { useSession } from '../session.jsx';
 import { Card, Chip, Note, Mono, H3, Button, Grid, cx } from './ui.jsx';
@@ -44,15 +45,18 @@ export function VariantsCard({ p, sid }) {
     </Card>
   );
 }
-/** Tag search: a signal meter that rises when the simulated tag is in range. */
+/** Tag search: live RSSI meter on hardware, rising simulated meter on web. */
 export function TagSearch({ serial, countId }) {
   const { closeSheet, run, toast } = useSession(); const g = S.g.get(serial);
-  const findable = g.ph === 'ok' || g.stay; const [level, setLevel] = useState(1);
+  const findable = g.ph === 'ok' || g.stay; const [level, setLevel] = useState(1); const [hardware, setHardware] = useState(false);
   useEffect(() => {
-    const t = setInterval(() => setLevel((l) => (findable ? Math.min(9, l + (Math.random() < 0.7 ? 1 : 0)) : Math.max(0, Math.min(2, l + (Math.random() < 0.5 ? 1 : -1))))), 450);
-    return () => clearInterval(t);
-  }, [findable]);
-  const msg = !findable ? "No signal. The tag may be dead or the garment isn't here." : level >= 8 ? 'Very close. Check this shelf.' : level >= 5 ? 'Getting close' : 'Weak signal, keep moving';
+    let alive = true; let session = null;
+    startTagSearch({ epc: g.e, findable, onLevel: (l) => { if (alive) setLevel(l); } })
+      .then((s) => { if (!alive) { s.stop(); return; } session = s; setHardware(s.isHardware); })
+      .catch((err) => toast(err?.message || 'Tag search failed'));
+    return () => { alive = false; session?.stop?.(); };
+  }, [g.e, findable, toast]);
+  const msg = !hardware && !findable ? "No signal. The tag may be dead or the garment isn't here." : level >= 8 ? 'Very close. Check this shelf.' : level >= 5 ? 'Getting close' : level > 0 ? 'Weak signal, keep moving' : 'No signal yet. Sweep slowly around the zone.';
   return (
     <>
       <h2 className="text-[17px] font-semibold m-0">Tag search</h2>
